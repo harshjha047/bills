@@ -1,0 +1,30 @@
+{
+  "name": "bills",
+  "private": true,
+  "workspaces": [
+    "api",
+    "web"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev -w api\" \"npm run dev -w web\"",
+    "build": "npm run build -w api && npm run build -w web",
+    "start": "concurrently -n api,web -c blue,green \"npm start -w api\" \"npm start -w web\"",
+    "test": "npm test -w api",
+    "lint": "npm run lint -w api && npm run lint -w web",
+    "typecheck": "npm run typecheck -w api && npm run typecheck -w web",
+    "format": "prettier --write .",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "backup": "npm run backup -w api",
+    "restore": "npm run restore -w api --",
+    "verify-store": "npm run verify-store -w api --",
+    "reparse": "npm run reparse -w api --"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "prettier": "^3.10.2"
+  }
+}
