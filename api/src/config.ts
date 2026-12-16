@@ -38,6 +38,8 @@ const schema = z.object({
   COOKIE_SECURE: z.enum(["true", "false"]).optional(),
   LOGIN_MAX_FAILURES: z.coerce.number().int().positive().default(5),
   LOGIN_LOCKOUT_MINUTES: z.coerce.number().positive().default(15),
+  // Browser origins allowed to call the API (the site's own address included), comma-separated.
+  ALLOWED_ORIGINS: z.string().optional(),
 });
 
 export type Config = ReturnType<typeof loadConfig>;
@@ -51,6 +53,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new Error(`Invalid environment:\n  ${issues.join("\n  ")}`);
   }
   const c = parsed.data;
+  if (c.NODE_ENV === "production" && !c.ALLOWED_ORIGINS) {
+    throw new Error(
+      "Invalid environment: set ALLOWED_ORIGINS (e.g. https://bills.example.com) in production",
+    );
+  }
   let mongoUri = c.MONGO_URI;
   if (!mongoUri) {
     if (!c.MONGO_APP_USER || !c.MONGO_APP_PASSWORD) {
@@ -76,6 +83,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       tdsPaise: Math.round(c.AUDIT_TDS_TOLERANCE * 100),
       dateDays: c.AUDIT_DATE_TOLERANCE_DAYS,
     },
+    allowedOrigins: (c.ALLOWED_ORIGINS ?? "http://localhost:3000,http://127.0.0.1:3000")
+      .split(",")
+      .map((o) => o.trim().replace(/\/$/, ""))
+      .filter(Boolean),
     cookieSecure: c.COOKIE_SECURE ? c.COOKIE_SECURE === "true" : c.NODE_ENV === "production",
   };
 }

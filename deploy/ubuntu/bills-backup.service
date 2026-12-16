@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly backup of the bills database and PDF store
+Wants=docker.service
+After=docker.service mnt-backup.mount
+RequiresMountsFor=/mnt/backup
+
+[Service]
+Type=oneshot
+ExecStart=/opt/bills/deploy/backup.sh
+Nice=10
+IOSchedulingClass=idle

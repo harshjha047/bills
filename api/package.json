@@ -12,7 +12,11 @@
     "backup": "tsx --env-file-if-exists=../.env src/scripts/backup.ts",
     "restore": "tsx --env-file-if-exists=../.env src/scripts/restore.ts",
     "verify-store": "tsx --env-file-if-exists=../.env src/scripts/verify-store.ts",
-    "reparse": "tsx --env-file-if-exists=../.env src/scripts/reparse.ts"
+    "reparse": "tsx --env-file-if-exists=../.env src/scripts/reparse.ts",
+    "import:folder": "tsx --env-file-if-exists=../.env src/scripts/import-folder.ts",
+    "report:parse-quality": "tsx --env-file-if-exists=../.env src/scripts/parse-quality.ts",
+    "report:verification-sample": "tsx --env-file-if-exists=../.env src/scripts/verification-sample.ts",
+    "check:integrity": "tsx --env-file-if-exists=../.env src/scripts/check-integrity.ts"
   },
   "dependencies": {
     "argon2": "^0.45.3",
@@ -20,6 +24,7 @@
     "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "mongodb": "^7.10.0",
     "pdfjs-dist": "^6.5.438",
     "pino": "^10.4.0",

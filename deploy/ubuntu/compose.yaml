@@ -1,0 +1,135 @@
+name: bills
+
+services:
+
+  mongo:
+    image: mongo:8.0
+    container_name: bills-mongo
+    restart: unless-stopped
+
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
+      MONGO_DB: ${MONGO_DB:?}
+      MONGO_APP_USER: ${MONGO_APP_USER:?}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?}
+
+    volumes:
+      - mongo-data:/data/db
+      - ./app/db/init:/docker-entrypoint-initdb.d:ro
+
+    networks:
+      - internal
+
+    mem_limit: 1g
+    cpus: 1.0
+
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  bills-api:
+    image: bills-api:local
+    container_name: bills-api
+    restart: unless-stopped
+    init: true
+
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+    command: ["node", "--env-file=/app/.env", "dist/index.js"]
+
+    environment:
+      NODE_ENV: production
+      API_HOST: 0.0.0.0
+      API_PORT: "4000"
+      MONGO_URI: mongodb://${MONGO_APP_USER}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_DB}?authSource=${MONGO_DB}
+      MONGO_DB: ${MONGO_DB}
+      STORE_DIR: /data/store
+      BACKUP_DIR: /data/backups
+      COOKIE_SECURE: "true"
+      ALLOWED_ORIGINS: https://bills.harshjha.dev
+      INGEST_CONCURRENCY: "2"
+
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./storage/pdfs:/data/store
+      - ./storage/imports:/data/imports
+
+    networks:
+      - internal
+
+    mem_limit: 1536m
+    cpus: 1.5
+
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  bills-web:
+    image: bills-web:local
+    container_name: bills-web
+    restart: unless-stopped
+    init: true
+
+    depends_on:
+      bills-api:
+        condition: service_healthy
+
+    environment:
+      NODE_ENV: production
+      API_URL: http://bills-api:4000
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    networks:
+      - internal
+
+    mem_limit: 1g
+    cpus: 1.0
+
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/',{redirect:'manual'}).then(r=>process.exit(r.status<400?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  internal:
+    name: bills_internal
+    internal: true
+
+volumes:
+  mongo-data:
+    name: bills_mongo-data

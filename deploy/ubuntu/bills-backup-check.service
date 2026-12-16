@@ -1,0 +1,6 @@
+[Unit]
+Description=Alert when the bills backup failed or is older than 36 hours
+
+[Service]
+Type=oneshot
+ExecStart=/opt/bills/deploy/backup-check.sh

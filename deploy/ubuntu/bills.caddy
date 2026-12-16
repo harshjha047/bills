@@ -1,0 +1,27 @@
+bills.harshjha.dev {
+    tls /etc/caddy/sites/bills-tls/fullchain.pem /etc/caddy/sites/bills-tls/privkey.pem
+
+    encode zstd gzip
+
+    @outside {
+        not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
+    }
+
+    handle @outside {
+        respond "Forbidden" 403
+    }
+
+    handle /api/* {
+        reverse_proxy bills-api:4000
+    }
+
+    handle {
+        reverse_proxy bills-web:3000
+    }
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+}

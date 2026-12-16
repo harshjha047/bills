@@ -68,7 +68,7 @@ const openEntry = (zf: yauzl.ZipFile, e: yauzl.Entry) =>
   );
 
 /** Runs fn over items with at most n in flight. */
-async function pool<T>(items: T[], n: number, fn: (item: T) => Promise<void>) {
+export async function pool<T>(items: T[], n: number, fn: (item: T) => Promise<void>) {
   let next = 0;
   const worker = async () => {
     while (next < items.length) await fn(items[next++]!);

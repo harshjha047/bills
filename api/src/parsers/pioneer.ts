@@ -21,6 +21,7 @@ export const pioneer: Parser = {
   detect: (text) => /PIONEER ELABS/i.test(text) || text.includes("AACCP0461F"),
 
   parse(text) {
+    if (/^Invoice No\.\s+Dated\s*$/m.test(text)) return parseTally(text);
     const warnings: string[] = [];
     const errors: string[] = [];
     const lines = text.split(/\n|\f/).map((l) => l.trim());
@@ -105,3 +106,76 @@ export const pioneer: Parser = {
     };
   },
 };
+
+const GSTIN_IN_TEXT = /\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d])\b/g;
+
+/**
+ * The Tally "Tax Invoice" layout (from Aug 2025 for some branches, and all of FY 2026-27): the number and
+ * date sit at the end of an address line under "Invoice No.  Dated", items are numbered lines with the SAC,
+ * tax lines read "CGST Output 9% WB  9 %  6,750.00", and the total is "Rs. 88,500.00" under "Total".
+ */
+function parseTally(text: string) {
+  const warnings: string[] = [];
+  const errors: string[] = [];
+  const lines = text.split(/\n|\f/).map((l) => l.trim());
+  const head = lines.findIndex((l) => /^Invoice No\.\s+Dated$/.test(l));
+  const idLine = lines
+    .slice(head + 1, head + 5)
+    .map((l) => new RegExp(String.raw`\s([A-Z]{2}[A-Z]{3}\d{5})\s+(${DATE})$`).exec(l))
+    .find(Boolean);
+
+  const itemRe = new RegExp(String.raw`^\d+\s+(.*\(\s*SAC\.?\s*\d+\s*\).*?)\s+${A}$`);
+  const taxRe = new RegExp(String.raw`^(CGST|SGST|UTGST|IGST)\b.*\s${A}$`, "i");
+  const totalIdx = lines.findIndex((l) => /^Total\b/.test(l));
+  const lineItems = [];
+  const taxes = { cgst: 0, sgst: 0, igst: 0 };
+  let taxLines = 0;
+  for (const [i, line] of lines.entries()) {
+    if (totalIdx >= 0 && i >= totalIdx) break;
+    const item = itemRe.exec(line);
+    if (item) {
+      const detail = lines.slice(i + 1, i + 4).join(" ");
+      const period = /(\d{1,2}[-.]\d{1,2}[-.]\d{2,4})\s+to\s+(\d{1,2}[-.]\d{1,2}[-.]\d{2,4})/i.exec(
+        detail,
+      );
+      lineItems.push({
+        description: item[1]!.replace(/\s+\d{6}$/, "").trim(), // drop the HSN/SAC column
+        bandwidth: match(detail, /Bandwidth:\s*(\S+)/i),
+        periodFrom: period ? dayFirstDate(period[1]!) : null,
+        periodTo: period ? dayFirstDate(period[2]!) : null,
+        currentCharge: toPaise(item[2]!),
+      });
+      continue;
+    }
+    const tax = taxRe.exec(line);
+    if (tax) {
+      const kind = tax[1]!.toUpperCase();
+      taxes[kind === "IGST" ? "igst" : kind === "CGST" ? "cgst" : "sgst"] += toPaise(tax[2]!)!;
+      taxLines++;
+    }
+  }
+  if (!lineItems.length) errors.push("No line items could be read");
+  const totalRaw = /^Total\b(?:\s+Rs\.)?\s*(?:\n\s*Rs\.)?\s*(-?[\d,]+\.\d{2})\s*$/m.exec(text)?.[1];
+  const gstins = [...text.matchAll(GSTIN_IN_TEXT)].map((m) => m[1]!);
+  const found = taxLines > 0;
+  return {
+    vendor: pioneer.vendor.name,
+    docType: "invoice" as const,
+    invoiceNo: idLine?.[1] ?? null,
+    invoiceDate: idLine ? dayFirstDate(idLine[2]!) : null,
+    dueDate: null, // printed as "10th of Every Month", not a date
+    taxable: lineItems.length ? lineItems.reduce((s, l) => s + (l.currentCharge ?? 0), 0) : null,
+    cgst: found ? taxes.cgst : null,
+    sgst: found ? taxes.sgst : null,
+    igst: found ? taxes.igst : null,
+    totalTax: found ? taxes.cgst + taxes.sgst + taxes.igst : null,
+    total: totalRaw ? toPaise(totalRaw) : null,
+    customerGstin: gstins.find((g) => !g.includes("AACCP0461F")) ?? null,
+    vendorGstin: gstins.find((g) => g.includes("AACCP0461F")) ?? null,
+    placeOfSupply: null,
+    bankRef: null,
+    lineItems,
+    warnings,
+    errors,
+  };
+}

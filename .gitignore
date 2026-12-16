@@ -9,3 +9,10 @@ next-env.d.ts
 data/
 backups/
 api/test/fixtures/
+
+# Confidential: reports and notes built from real bills
+reports/
+docs/audit-findings.md
+*.pdf
+*.PDF
+*.xlsx

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -70,7 +70,15 @@ export async function storePdf(
   const filePath = `${r.sha256.slice(0, 2)}/${r.sha256}.pdf`;
   const abs = path.join(cfg.STORE_DIR, filePath);
   await mkdir(path.dirname(abs), { recursive: true });
-  await rename(r.tmp, abs); // content-addressed: replacing an identical file is harmless
+  try {
+    await rename(r.tmp, abs); // content-addressed: replacing an identical file is harmless
+  } catch (err) {
+    // Windows refuses to replace a file that is open (the same PDF arriving twice at once and being
+    // parsed). The file there has this hash, so it already holds these bytes: keep it.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (!((code === "EPERM" || code === "EACCES") && (await stat(abs).catch(() => null))))
+      throw err;
+  }
   const record: DocumentRecord = {
     sha256: r.sha256,
     filePath,

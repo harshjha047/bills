@@ -157,12 +157,18 @@ export async function setupCollections(db: Db) {
       { key: { vendorId: 1, docType: 1 } },
       { key: { parseStatus: 1 } },
       { key: { uploadedAt: -1 } },
-      // Search: every sortable column, plus the common "vendor, newest first" listing.
+      // Search: every sortable column, plus the common "vendor, newest first" listing. Sorts add _id as a
+      // tie-breaker, so each sort index ends in _id or MongoDB sorts the whole collection in memory.
       { key: { invoiceNo: 1 } },
       { key: { invoiceDate: -1, _id: -1 } },
       { key: { vendorId: 1, invoiceDate: -1 } },
       { key: { total: 1 } },
       { key: { taxable: 1 } },
+      { key: { invoiceNo: 1, _id: 1 } },
+      { key: { vendor: 1, _id: 1 } },
+      { key: { total: 1, _id: 1 } },
+      { key: { taxable: 1, _id: 1 } },
+      { key: { uploadedAt: 1, _id: 1 } },
     ]),
     db.collection("ingestJobs").createIndex({ status: 1, createdAt: -1 }),
     db

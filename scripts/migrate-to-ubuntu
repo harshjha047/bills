@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Moves the local database and PDF store to the Ubuntu server and verifies the result.
+#   UBUNTU_HOST=user@host SSH_KEY=~/.ssh/key scripts/migrate-to-ubuntu
+# Steps (each prints its result; any failure stops the script):
+#   1. check:integrity passes locally
+#   2. backs up the server's current database (rollback point) to /opt/bills/backups/pre-migration-*.gz
+#   3. dumps the local database straight to the server (SSH reverse tunnel + the server's mongo image,
+#      so no MongoDB tools are needed locally)
+#   4. copies the PDF store (files already there are skipped; the store is content-addressed)
+#   5. stops the API, restores the dump with --drop, keeping the server's own `users` and `sessions`
+#      (its login stays as it is), starts the API again
+#   6. runs check:integrity on the server and compares the document count and every SHA-256 with local.
+# The migration is complete only when step 6 prints MIGRATION VERIFIED.
+# Rollback: restore the step-2 dump (see docs/runbook.md, "Restore").
+set -euo pipefail
+: "${UBUNTU_HOST:?set UBUNTU_HOST=user@host}"
+SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519}
+LOCAL_MONGO_URI=${LOCAL_MONGO_URI:-mongodb://127.0.0.1:27017/bills}
+LOCAL_STORE=${LOCAL_STORE:-./data/store}
+REMOTE_DIR=${REMOTE_DIR:-/opt/bills}
+TUNNEL_PORT=${TUNNEL_PORT:-27099}
+cd "$(dirname "$0")/.."
+ssh_() { ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes "$UBUNTU_HOST" "$@"; }
+ts=$(date +%Y%m%d-%H%M%S)
+local_db=${LOCAL_MONGO_URI##*/}
+local_db=${local_db%%\?*}
+local_hostport=${LOCAL_MONGO_URI#mongodb://}
+local_hostport=${local_hostport%%/*}
+export STORE_DIR="$LOCAL_STORE" MONGO_URI="$LOCAL_MONGO_URI" MONGO_DB="$local_db" NODE_ENV=development
+root_auth='-u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin'
+
+echo "== 1. local integrity"
+(cd api && npm run -s check:integrity) | tail -3
+
+echo "== 2. server rollback point"
+ssh_ "sudo docker exec bills-mongo sh -c 'exec mongodump --quiet $root_auth --db \"\$MONGO_DB\" --archive --gzip' > $REMOTE_DIR/backups/pre-migration-$ts.archive.gz && ls -l $REMOTE_DIR/backups/pre-migration-$ts.archive.gz"
+
+echo "== 3. local database -> server"
+ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes \
+  -R "127.0.0.1:$TUNNEL_PORT:$local_hostport" "$UBUNTU_HOST" \
+  "sudo docker run --rm --network host mongo:8.0 mongodump --quiet --uri 'mongodb://127.0.0.1:$TUNNEL_PORT/$local_db' --archive --gzip > $REMOTE_DIR/backups/migration-$ts.archive.gz && ls -l $REMOTE_DIR/backups/migration-$ts.archive.gz"
+
+echo "== 4. PDF store -> server"
+tar -C "$LOCAL_STORE" --exclude=./tmp --exclude=./ingest -cf - . |
+  ssh_ "tar -C $REMOTE_DIR/storage/pdfs --skip-old-files -xf - && echo \"files in server store: \$(find $REMOTE_DIR/storage/pdfs -type f | wc -l)\""
+
+echo "== 5. restore on server"
+ssh_ "cd $REMOTE_DIR && sudo docker stop bills-api >/dev/null &&
+  sudo docker exec -i bills-mongo sh -c 'exec mongorestore --quiet $root_auth --archive --gzip --drop --nsInclude \"$local_db.*\" --nsExclude \"$local_db.users\" --nsExclude \"$local_db.sessions\" --nsFrom \"$local_db.*\" --nsTo \"\$MONGO_DB.*\"' < backups/migration-$ts.archive.gz &&
+  sudo docker start bills-api >/dev/null &&
+  until [ \"\$(sudo docker inspect -f '{{.State.Health.Status}}' bills-api)\" = healthy ]; do sleep 2; done; echo api healthy"
+
+echo "== 6. verify on server"
+ssh_ "sudo docker exec bills-api node dist/scripts/check-integrity.js" | tail -9
+local_list=$(mktemp)
+remote_list=$(mktemp)
+node -e "
+const { MongoClient } = require('./node_modules/mongodb');
+(async () => { const c = await MongoClient.connect(process.env.MONGO_URI);
+  for await (const d of c.db(process.env.MONGO_DB).collection('documents').find({}, { projection: { sha256: 1 } }).sort({ sha256: 1 })) console.log(d.sha256);
+  await c.close(); })();" > "$local_list"
+ssh_ "sudo docker exec bills-mongo sh -c 'mongosh --quiet $root_auth \"\$MONGO_DB\" --eval \"db.documents.find({},{sha256:1,_id:0}).sort({sha256:1}).forEach(d=>print(d.sha256))\"'" | tr -d '\r' > "$remote_list"
+echo "documents: local $(wc -l < "$local_list"), server $(wc -l < "$remote_list")"
+if cmp -s "$local_list" "$remote_list"; then
+  echo "MIGRATION VERIFIED: same documents, every SHA-256 matches, server integrity check passed"
+else
+  echo "MISMATCH between local and server document hashes:"
+  diff "$local_list" "$remote_list" | head -20
+  exit 1
+fi

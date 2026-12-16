@@ -1,0 +1,15 @@
+services:
+  bills-api:
+    networks:
+      - internal
+      - proxy
+
+  bills-web:
+    networks:
+      - internal
+      - proxy
+
+networks:
+  proxy:
+    name: bills_proxy
+    internal: true

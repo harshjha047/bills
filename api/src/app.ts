@@ -1,4 +1,5 @@
-import express from "express";
+import express, { type RequestHandler } from "express";
+import helmet from "helmet";
 import type { Db } from "mongodb";
 import type { Logger } from "pino";
 import { pinoHttp } from "pino-http";
@@ -11,6 +12,34 @@ import { createIngest, ingestJobsRouter, type Ingest } from "./ingest.js";
 import { mappingsRouter } from "./mapping.js";
 import { reviewRouter } from "./review.js";
 import { vendorsRouter } from "./vendors.js";
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * CORS for ALLOWED_ORIGINS, and the cross-site request forgery check: a state-changing request must not
+ * come from another site (its Origin, when the browser sends one, must be allowed). Backs up SameSite.
+ */
+export function originGuard(allowed: string[]): RequestHandler {
+  return (req, res, next) => {
+    const origin = req.headers.origin;
+    const ok = origin !== undefined && allowed.includes(origin);
+    if (ok) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.vary("Origin");
+      if (req.method === "OPTIONS") {
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+        return void res.status(204).end();
+      }
+    }
+    if (SAFE_METHODS.has(req.method)) return next();
+    const crossSite = origin === undefined && req.headers["sec-fetch-site"] === "cross-site";
+    if ((origin !== undefined && !ok) || crossSite)
+      return sendError(res, 403, "forbidden_origin", "Request from another site refused");
+    next();
+  };
+}
 
 export function createApp(
   db: Db,
@@ -26,10 +55,29 @@ export function createApp(
   app.use(
     pinoHttp({
       logger: log,
-      // Never log credentials or session ids. Bodies are not logged at all.
-      redact: ["req.headers.cookie", "req.headers.authorization", 'res.headers["set-cookie"]'],
+      // Never log credentials, session ids or bill details: no headers, no bodies, and no query string
+      // (searches carry bill numbers).
+      serializers: {
+        req: (req: { id: unknown; method: string; url: string }) => ({
+          id: req.id,
+          method: req.method,
+          url: req.url.split("?")[0],
+        }),
+        res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
+      },
     }),
   );
+  app.use(
+    helmet({
+      // JSON and PDFs only: nothing here may load scripts, styles or be framed by another site.
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: { "default-src": ["'none'"], "frame-ancestors": ["'self'"] },
+      },
+      strictTransportSecurity: cfg.cookieSecure,
+    }),
+  );
+  app.use(originGuard(cfg.allowedOrigins));
   app.use(express.json({ limit: "1mb" })); // room for a download list of a few thousand ids
 
   app.get("/api/health", async (_req, res) => {

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Ships this working copy to the Ubuntu server, rebuilds the images and restarts the app.
+#   UBUNTU_HOST=user@host SSH_KEY=~/.ssh/key scripts/deploy-to-ubuntu
+# Keeps a rollback point: the previous code in /opt/bills/app.prev-<time>, the previous images tagged
+# :prev, the previous compose files as *.prev. Roll back with:  ... scripts/deploy-to-ubuntu --rollback
+# Only files git tracks or would track are sent (never .env, data, reports or bills).
+set -euo pipefail
+: "${UBUNTU_HOST:?set UBUNTU_HOST=user@host}"
+SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519}
+REMOTE_DIR=${REMOTE_DIR:-/opt/bills}
+cd "$(dirname "$0")/.."
+ssh_() { ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes "$UBUNTU_HOST" "$@"; }
+up="sudo docker compose --env-file .db.env config --quiet && sudo docker compose --env-file .db.env up -d --wait"
+
+if [[ "${1:-}" == "--rollback" ]]; then
+  ssh_ "set -e; cd $REMOTE_DIR; prev=\$(ls -1d app.prev-* | tail -1); echo \"rolling back to \$prev\"
+    mv app \"app.failed-\$(date +%Y%m%d-%H%M%S)\" && mv \"\$prev\" app
+    for f in compose.yaml compose.override.yaml Dockerfile; do [ -f \$f.prev ] && cp \$f.prev \$f; done
+    sudo docker tag bills-api:prev bills-api:local && sudo docker tag bills-web:prev bills-web:local
+    $up && sudo docker compose --env-file .db.env ps"
+  exit 0
+fi
+
+ts=$(date +%Y%m%d-%H%M%S)
+echo "== sending code"
+git ls-files -co --exclude-standard -z | tar --null -T - -cf - | ssh_ "set -e; cd $REMOTE_DIR; mkdir app.new; tar -C app.new -xf -"
+echo "== switching code and compose files (old kept as app.prev-$ts, *.prev)"
+ssh_ "set -e; cd $REMOTE_DIR
+  mv app app.prev-$ts && mv app.new app
+  for f in compose.yaml compose.override.yaml Dockerfile; do cp \$f \$f.prev; install -m 600 app/deploy/ubuntu/\$f \$f; done
+  sudo docker tag bills-api:local bills-api:prev && sudo docker tag bills-web:local bills-web:prev"
+echo "== building images"
+ssh_ "set -e; cd $REMOTE_DIR
+  sudo docker build -q --target api -f Dockerfile -t bills-api:local ./app
+  sudo docker build -q --target web -f Dockerfile -t bills-web:local ./app"
+echo "== restarting"
+ssh_ "set -e; cd $REMOTE_DIR; $up && sudo docker compose --env-file .db.env ps --format '{{.Name}} {{.Status}}'"
+echo "Deployed. Roll back with: scripts/deploy-to-ubuntu --rollback"
